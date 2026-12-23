@@ -14,9 +14,14 @@ from .cc7 import DEFAULT_PRESUMED_DECEASED_BEFORE, Roster
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def default_data_dir() -> Path:
+    """Outside the program folder, so deleting or re-downloading the program never takes the names with it."""
+    return ROOT / "data" if (ROOT / "data" / "phototag.db").exists() else Path.home() / "WikiTree PhotoTag Data"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="phototag", description=__doc__)
-    ap.add_argument("--data", type=Path, default=ROOT / "data", help="where the database and thumbnails live (stays local)")
+    ap.add_argument("--data", type=Path, default=default_data_dir(), help="where the database, thumbnails, and notes live (stays local)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("init", help="remember your CC7 csv and photo folder")
@@ -41,7 +46,7 @@ def main(argv=None):
     p.add_argument("--write", action="store_true"); p.add_argument("--force", action="store_true", help="overwrite existing sidecars")
     p.add_argument("--include-auto", action="store_true")
     p = sub.add_parser("export", help="write photos of deceased relatives, one folder per WikiTree profile")
-    p.add_argument("--out", type=Path, default=ROOT / "out")
+    p.add_argument("--out", type=Path, help="default: an export folder inside the data folder")
     p.add_argument("--include-auto", action="store_true",
                    help="also export photos whose names were auto-accepted (not confirmed by you). Off by default: a wrong guess could put a living person under a deceased profile")
     sub.add_parser("seed", help="name faces in single-face photos whose file name is a full CC7 name")
@@ -99,6 +104,7 @@ def main(argv=None):
         r = exporting.write_sidecars(db, roster, a.write, a.force, a.include_auto)
         print(r if a.write else f"dry run: {r['photos']} photos have named faces ({r['skipped_existing']} already have a sidecar). Add --write to create them.")
     elif a.cmd == "export":
-        summary = exporting.export(db, roster, a.out, a.data, a.include_auto)
+        out = a.out or a.data / "export"
+        summary = exporting.export(db, roster, out, a.data, a.include_auto)
         print(summary)
-        print(f"upload-ready folders + captions.csv in {a.out}; withheld list in {a.data / 'withheld.csv'}")
+        print(f"upload-ready folders + captions.csv in {out}; withheld list in {a.data / 'withheld.csv'}")

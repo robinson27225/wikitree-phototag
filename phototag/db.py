@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS faces(
     id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos(id),
     x REAL, y REAL, w REAL, h REAL, score REAL, emb BLOB,
     cluster_id INTEGER, person_id TEXT, label_src TEXT);
+CREATE TABLE IF NOT EXISTS photo_notes(
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id), note TEXT, date_text TEXT, place TEXT,
+    helper TEXT, reviewed_at TEXT, updated_at TEXT);
 CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo_id);
 CREATE INDEX IF NOT EXISTS faces_cluster ON faces(cluster_id);
 CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id);

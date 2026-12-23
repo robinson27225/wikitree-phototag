@@ -31,6 +31,14 @@ album ───┘  (open face models)                (local web page)        �
   * **Set aside** classmates and strangers once; they are never matched again and their photos stay private.
 * **Non-destructive.** Originals are never modified. Exports are copies (TIFF/BMP are converted to JPEG) with an `.xmp` sidecar carrying standard face regions, the people in the image, a caption and the WikiTree ids. `phototag xmp --write` can also tag your album itself with `<photo>.jpg.xmp` sidecars (dry run by default, never overwrites an existing sidecar).
 
+## Look together
+
+Double-click `Start PhotoTag.command` (on a Mac) and the tool opens in your web browser. The first screen, **Look together**, shows one photo at a time so you can sit with a relative: name each face, drag a box around anyone the computer missed, and write down the story, the date, and the place. A year typed under *When* dates the photo and narrows the suggestions.
+
+Press **Start recording** to save a voice clip for each photo as you talk. Someone missing from your CC7? Type their WikiTree ID in the name box to add them.
+
+Your names, notes, and recordings are saved in `WikiTree PhotoTag Data` in your home folder, with backups in its `backups` folder.
+
 ## Use
 
 Requires Python 3.10+. For caption reading, [Ollama](https://ollama.com) with `gemma3:4b`.

@@ -40,6 +40,8 @@ class Person:
     death_date: str
     birth_place: str
     degree: int
+    nickname: str = ""        # what the family calls them (WikiTree's preferred name)
+    living: bool = False      # stated by the family: never treat as deceased
 
     @property
     def birth_year(self) -> int | None:
@@ -60,12 +62,15 @@ class Person:
 
     @property
     def label(self) -> str:
-        return f"{self.name} ({self.lifespan}) {self.id}"
+        nick = f" “{self.nickname}”" if self.nickname and self.nickname not in self.given.split() else ""
+        years = "living" if self.living and not self.birth_year else self.lifespan
+        return f"{self.name}{nick} ({years}) {self.id}"
 
     def name_keys(self) -> set[str]:
         first = (self.given.split() or [""])[0]
+        nick = self.nickname
         lasts = {self.birth_last, self.current_last} - {""}
-        keys = {norm(f"{g} {l}") for g in (self.given, first) for l in lasts}
+        keys = {norm(f"{g} {l}") for g in (self.given, first, nick) if g for l in lasts}
         return {k for k in keys if " " in k}
 
 
@@ -81,6 +86,7 @@ class Roster:
     @classmethod
     def from_csv(cls, path: str | Path, presumed_deceased_before: int = DEFAULT_PRESUMED_DECEASED_BEFORE) -> "Roster":
         people = []
+        extra = Path(path).with_name("family.csv")   # family additions: names a privacy-limited CC7 leaves blank
         with open(path, newline="", encoding="utf-8-sig") as fh:
             for r in csv.DictReader(fh):
                 if not r.get("WikiTree ID"):
@@ -89,7 +95,28 @@ class Roster:
                     id=r["WikiTree ID"], given=r["Given Name(s)"], birth_last=r["Last name at birth"],
                     current_last=r["Current last name"], birth_date=r["Birth date"], death_date=r["Death date"],
                     birth_place=r["Birth place"], degree=int(r["Degree"] or 0)))
+        if extra.exists():
+            by_id = {p.id: p for p in people}
+            with open(extra, newline="", encoding="utf-8-sig") as fh:
+                for r in csv.DictReader(fh):
+                    pid = r.get("WikiTree ID")
+                    if not pid:
+                        continue
+                    old = by_id.get(pid)
+                    living = (r.get("Living") or "").strip().lower() in ("yes", "y", "true", "1")
+                    by_id[pid] = Person(
+                        id=pid, given=r.get("Given Name(s)") or (old.given if old else ""),
+                        birth_last=r.get("Last name at birth") or (old.birth_last if old else ""),
+                        current_last=r.get("Current last name") or (old.current_last if old else ""),
+                        birth_date=r.get("Birth date") or (old.birth_date if old else ""), death_date="" if living else (r.get("Death date") or (old.death_date if old else "")),
+                        birth_place=(old.birth_place if old else ""), degree=int(r.get("Degree") or 1), nickname=r.get("Nickname") or "", living=living)
+            people = list(by_id.values())
         return cls(people, presumed_deceased_before)
+
+    def add(self, p: Person) -> None:
+        self.people[p.id] = p
+        for k in p.name_keys():
+            self._by_key.setdefault(k, []).append(p)
 
     def get(self, pid: str) -> Person | None:
         return self.people.get(pid)
@@ -97,7 +124,7 @@ class Roster:
     def is_deceased(self, pid: str) -> bool:
         """True only when we are confident. Unknown ids count as possibly living."""
         p = self.people.get(pid)
-        if p is None:
+        if p is None or p.living:
             return False
         if p.death_date.strip():
             return True
@@ -120,7 +147,7 @@ class Roster:
             return []
         hits = []
         for p in self.people.values():
-            hay = norm(f"{p.given} {p.birth_last} {p.current_last} {p.id}")
+            hay = norm(f"{p.given} {p.nickname} {p.birth_last} {p.current_last} {p.id}")
             if all(t in hay for t in tokens):
                 hits.append(p)
         hits.sort(key=lambda p: (p.degree, p.name))
@@ -146,6 +173,12 @@ class Roster:
         if suffix:
             tokens = tokens[:-1]
         matches = self.match_name(" ".join(tokens))
+        tagged = [p for p in matches if suffix and norm(p.nickname).split()[-1:] == [suffix]]   # e.g. known as 'John Jr'
+        if len(tagged) == 1:
+            return tagged[0]
+        if not matches and len(tokens) > 1:   # folder uses the everyday name, the profile the formal one
+            matches = [p for p in self.people.values() if p.degree <= 1 and p.nickname
+                       and norm(p.nickname).startswith(tokens[0]) and norm(p.birth_last) == tokens[-1]]
         if len(matches) == 1:
             return matches[0] if suffix in (None, "sr") else None  # a lone match can't be the Jr/III
         dated = sorted((p for p in matches if p.birth_year), key=lambda p: p.birth_year)
@@ -168,7 +201,8 @@ class Roster:
             if len(t) < 3 or t in _SUFFIXES:
                 continue
             suffix = norm(words[i + 1]) if i + 1 < len(words) and norm(words[i + 1]) in _SUFFIXES else None
-            cands = [p for p in self.people.values() if p.degree <= max_degree and (norm(p.given).split() or [""])[0].startswith(t)]
+            cands = [p for p in self.people.values() if p.degree <= max_degree
+                     and ((norm(p.given).split() or [""])[0].startswith(t) or norm(p.nickname) == t)]
             if not cands:
                 continue
             best = min(p.degree for p in cands)

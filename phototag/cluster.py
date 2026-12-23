@@ -16,7 +16,7 @@ DEFAULT_THRESHOLD = 0.36  # mean cosine similarity inside a group; SFace's own s
 def _unlabeled(db: sqlite3.Connection):
     return db.execute(
         "SELECT f.id, f.emb FROM faces f JOIN photos p ON p.id=f.photo_id "
-        "WHERE f.person_id IS NULL AND p.dup_of IS NULL").fetchall()
+        "WHERE f.person_id IS NULL AND p.dup_of IS NULL AND f.emb IS NOT NULL").fetchall()
 
 
 def cluster(db: sqlite3.Connection, threshold: float = DEFAULT_THRESHOLD) -> int:
@@ -41,7 +41,7 @@ def cluster(db: sqlite3.Connection, threshold: float = DEFAULT_THRESHOLD) -> int
 def exemplars(db: sqlite3.Connection) -> dict[str, np.ndarray]:
     """Embeddings of every face a human has already named, per person."""
     out: dict[str, list] = {}
-    for r in db.execute("SELECT person_id, emb FROM faces WHERE person_id IS NOT NULL AND person_id NOT IN ('!ignore', '!other')"):
+    for r in db.execute("SELECT person_id, emb FROM faces WHERE person_id IS NOT NULL AND person_id NOT IN ('!ignore', '!other') AND emb IS NOT NULL"):
         out.setdefault(r["person_id"], []).append(blob_to_emb(r["emb"]))
     return {pid: np.stack(v) for pid, v in out.items()}
 
@@ -162,7 +162,7 @@ def focus(db: sqlite3.Connection, roster: Roster, person_id: str, min_score: flo
         return {"named": 0, "total": 0, "faces": []}
     rows = db.execute(
         "SELECT f.id, f.emb, f.cluster_id, p.id AS photo_id, p.rel, p.year FROM faces f JOIN photos p ON p.id=f.photo_id "
-        "WHERE f.person_id IS NULL AND p.dup_of IS NULL").fetchall()
+        "WHERE f.person_id IS NULL AND p.dup_of IS NULL AND f.emb IS NOT NULL").fetchall()
     if not rows:
         return {"named": len(ex), "total": 0, "faces": []}
     windows = dates.photo_windows(db, roster)

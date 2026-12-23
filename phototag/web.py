@@ -4,7 +4,10 @@ from __future__ import annotations
 import io
 import json
 import sqlite3
+import subprocess
+import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -12,8 +15,10 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from . import __version__
 from . import cluster as clustering
 from . import export as exporting
+from . import addperson, recordings, together
 from .cc7 import Roster
 from .db import IGNORE, LOCAL, OTHER
 
@@ -94,22 +99,39 @@ def make_handler(db: sqlite3.Connection, roster: Roster, data_dir: Path, blur: b
         def _json(self, obj, status: int = 200):
             self._send(json.dumps(obj).encode(), "application/json", status)
 
+        def _local(self) -> bool:
+            host = self.headers.get("Host", "").rsplit(":", 1)[0]
+            if host in ("127.0.0.1", "localhost"):
+                return True
+            self._send(b"forbidden", "text/plain", 403)
+            return False
+
         def do_GET(self):
+            if not self._local():
+                return
             with lock:
                 self._get()
 
         def do_POST(self):
+            if not self._local():
+                return
             with lock:
                 self._post()
 
         def _get(self):
             from urllib.parse import urlparse, parse_qs
             u = urlparse(self.path)
-            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            q = {k: v[0] for k, v in parse_qs(u.query, keep_blank_values=True).items()}
             parts = [x for x in u.path.split("/") if x]
             try:
                 if not parts:
                     return self._send((STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+                if parts[0] == "static" and parts[1:] == ["together.js"]:
+                    return self._send((STATIC / "together.js").read_bytes(), "text/javascript; charset=utf-8")
+                if parts[0] == "recording" and not blur:
+                    return self._audio(int(parts[1]), parts[2])
+                if parts[0] == "img":
+                    return self._photo(int(parts[1].split(".")[0]), 0, boxes=False)
                 if parts[0] == "thumb":
                     fid = int(parts[1].split('.')[0])
                     data = (data_dir / "thumbs" / f"{fid}.jpg").read_bytes()
@@ -128,7 +150,30 @@ def make_handler(db: sqlite3.Connection, roster: Roster, data_dir: Path, blur: b
                 return self._send(b"not found", "text/plain", 404)
             self._send(b"not found", "text/plain", 404)
 
-        def _photo(self, photo_id: int, face_id: int):
+        def _audio(self, photo_id: int, name: str):
+            f = recordings.path(data_dir, photo_id, name)
+            if not f:
+                raise FileNotFoundError
+            data = f.read_bytes()
+            ctype = {".webm": "audio/webm", ".m4a": "audio/mp4", ".ogg": "audio/ogg"}[f.suffix]
+            start, end, status = 0, len(data) - 1, 200
+            rng = self.headers.get("Range", "")       # Safari will not play audio without byte ranges
+            if rng.startswith("bytes="):
+                a, _, b = rng[6:].partition("-")
+                start = int(a) if a else max(0, len(data) - int(b or 0))
+                end = min(int(b), end) if a and b else end
+                status = 206
+            part = data[start:end + 1]
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(part)))
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+            self.end_headers()
+            self.wfile.write(part)
+
+        def _photo(self, photo_id: int, face_id: int, boxes: bool = True):
             row = db.execute("SELECT path FROM photos WHERE id=?", (photo_id,)).fetchone()
             if not row:
                 raise FileNotFoundError
@@ -151,6 +196,10 @@ def make_handler(db: sqlite3.Connection, roster: Roster, data_dir: Path, blur: b
                     for box in sensitive_detections(img.copy(), models_dir):
                         if not any(_iou(box, k) > 0.3 for k in kept):
                             hide(*box)
+            if not boxes:
+                buf = io.BytesIO()
+                img.save(buf, "JPEG", quality=88)
+                return self._send(buf.getvalue(), "image/jpeg")
             draw = ImageDraw.Draw(img)
             font = ImageFont.load_default(size=max(14, W // 60))
             for f in faces:
@@ -164,9 +213,32 @@ def make_handler(db: sqlite3.Connection, roster: Roster, data_dir: Path, blur: b
             self._send(buf.getvalue(), "image/jpeg")
 
         def _api_get(self, name: str, q: dict):
+            if name == "folders":
+                return self._json([] if blur else together.folders(db))
+            if name == "photos":
+                return self._json(together.photo_list(db, q.get("folder", "*"), q.get("show", "people")))
+            if name == "photo-info":
+                info = together.photo_info(db, roster, int(q.get("id", 0)))
+                if not info:
+                    return self._json({"error": "no such photo"}, 404)
+                for f in info["faces"]:
+                    f["person"] = person_json(f["person_id"]) if f["person_id"] else None
+                    for s in f["suggestions"]:
+                        s["person"] = person_json(s["person_id"])
+                info["recent"] = [person_json(p) for p in together.recent_people(db)]
+                if blur:   # screenshots: no file names, captions, or notes, which all carry names
+                    info.update(rel=f"photo {info['id']}", caption="", file_words=[], note=dict.fromkeys(info["note"], ""))
+                return self._json(info)
+            if name == "recordings":
+                return self._json([] if blur else recordings.names(data_dir, int(q.get("photo_id", 0))))
+            if name == "notes.csv":
+                if blur:
+                    return self._json({"error": "not available in blur mode"}, 403)
+                return self._send(("\ufeff" + together.notes_csv(db, roster, data_dir)).encode("utf-8"), "text/csv; charset=utf-8")
             if name == "state":
                 n = lambda sql: db.execute(sql).fetchone()[0]
                 return self._json({
+                    "version": __version__, "data_dir": str(data_dir).replace(str(Path.home()), "~"),
                     "photos": n("SELECT COUNT(*) FROM photos WHERE dup_of IS NULL AND error IS NULL"),
                     "duplicates": n("SELECT COUNT(*) FROM photos WHERE dup_of IS NOT NULL"),
                     "faces": n("SELECT COUNT(*) FROM faces"),
@@ -222,10 +294,44 @@ def make_handler(db: sqlite3.Connection, roster: Roster, data_dir: Path, blur: b
             self._json({"error": "unknown"}, 404)
 
         def _post(self):
-            if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+            ctype = self.headers.get("Content-Type", "")
+            if ctype.startswith("audio/") and self.path.startswith("/api/recording?"):
+                from urllib.parse import parse_qs, urlparse
+                pid = int(parse_qs(urlparse(self.path).query).get("photo_id", ["0"])[0])
+                length = int(self.headers.get("Content-Length", 0))
+                if not db.execute("SELECT 1 FROM photos WHERE id=?", (pid,)).fetchone() or length > recordings.MAX_BYTES:
+                    return self._json({"error": "cannot save this recording"}, 400)
+                saved = recordings.save(data_dir, pid, ctype, self.rfile.read(length))
+                return self._json({"ok": True, "name": saved}) if saved else self._json({"error": "unsupported audio"}, 415)
+            if ctype.split(";")[0] != "application/json":
                 return self._json({"error": "json only"}, 415)
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
             name = self.path.strip("/").split("/")[-1]
+            if name == "add-person":
+                pid = str(body.get("id", "")).strip()
+                if not addperson.ID.match(pid):
+                    return self._json({"error": "That does not look like a WikiTree ID, such as Robinson-27225."}, 400)
+                person = roster.get(pid) or addperson.add(roster, data_dir / "family.csv", pid, str(body.get("name", "")))
+                return self._json(person_json(person.id)) if person else self._json({"need_name": True})
+            if name == "delete-recording":
+                return self._json({"ok": recordings.remove(data_dir, int(body["photo_id"]), body["name"])})
+            if name == "note":
+                together.save_note(db, int(body["photo_id"]), body)
+                return self._json({"ok": True})
+            if name == "name-face":
+                err = together.name_face(db, roster, int(body["face_id"]), body.get("person_id"))
+                return self._json({"error": err}, 400) if err else self._json({"ok": True})
+            if name == "add-face":
+                fid = together.add_face(db, data_dir, models_dir or data_dir, int(body["photo_id"]), body["box"])
+                return self._json({"ok": True, "face_id": fid}) if fid else self._json({"error": "That box is too small."}, 400)
+            if name == "export":
+                summary = exporting.export(db, roster, data_dir / "export", data_dir)
+                return self._json(summary | {"folder": str(data_dir / "export").replace(str(Path.home()), "~")})
+            if name == "open-export":
+                (data_dir / "export").mkdir(parents=True, exist_ok=True)
+                if sys.platform == "darwin":
+                    subprocess.run(["open", str(data_dir / "export")], check=False)
+                return self._json({"ok": True})
             if name == "label":
                 pid = body["person_id"]
                 if pid.startswith(LOCAL):
@@ -284,6 +390,19 @@ def make_handler(db: sqlite3.Connection, roster: Roster, data_dir: Path, blur: b
 def serve(db, roster, data_dir: Path, port: int = 8765, blur: bool = False, models_dir: Path | None = None,
           clear_born_before: int | None = None):
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(db, roster, data_dir, blur, models_dir, clear_born_before))
+
+    def keep_backups():
+        last = None
+        while True:
+            mark = db.total_changes
+            if mark != last:
+                try:
+                    together.backup(db, data_dir)
+                    last = mark
+                except (sqlite3.Error, OSError) as e:
+                    print(f"backup failed: {e}")
+            time.sleep(600)
+    threading.Thread(target=keep_backups, daemon=True).start()
     print(f"Labeling UI: http://127.0.0.1:{port}   (Ctrl-C to stop)" + ("   [privacy blur on]" if blur else ""))
     try:
         server.serve_forever()

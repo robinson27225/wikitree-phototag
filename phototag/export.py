@@ -84,6 +84,7 @@ def export(db: sqlite3.Connection, roster: Roster, out: Path, report_dir: Path, 
     decisions = plan(db, roster, include_auto)
     out.mkdir(parents=True, exist_ok=True)
     rows, withheld = [], []
+    notes = {r["photo_id"]: r for r in db.execute("SELECT * FROM photo_notes")}
     for d in decisions:
         if not d.export:
             withheld.append({"file": d.rel, "reason": d.reason})
@@ -104,9 +105,11 @@ def export(db: sqlite3.Connection, roster: Roster, out: Path, report_dir: Path, 
             dest.with_suffix(".xmp").write_text(
                 build_xmp(d.width, d.height, regions, d.people, caption_for(pid, d, roster)), encoding="utf-8")
             rows.append({"profile": pid, "file": f"{pid}/{name}", "caption": caption_for(pid, d, roster),
-                         "people": " ".join(d.people), "year": d.year or "", "source": d.rel})
+                         "people": " ".join(d.people), "year": d.year or "", "source": d.rel,
+                         "family_notes (check for living names before posting)": " | ".join(
+                             notes[d.photo_id][k] for k in ("date_text", "place", "note") if d.photo_id in notes and notes[d.photo_id][k])})
     with open(out / "captions.csv", "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, ["profile", "file", "caption", "people", "year", "source"])
+        w = csv.DictWriter(fh, ["profile", "file", "caption", "people", "year", "source", "family_notes (check for living names before posting)"])
         w.writeheader()
         w.writerows(rows)
     with open(report_dir / "withheld.csv", "w", newline="", encoding="utf-8") as fh:

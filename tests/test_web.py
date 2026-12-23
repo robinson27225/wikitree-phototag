@@ -75,3 +75,11 @@ def test_blur_mode_hides_living_names_and_cards(roster, tmp_path):
         assert found and all("Azure" not in p["label"] for p in found)         # search results mask living names
     finally:
         srv.shutdown()
+
+
+def test_requests_for_another_host_name_are_refused(server):
+    db, base = server
+    req = urllib.request.Request(base + "/api/state", headers={"Host": "evil.example"})
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(req)
+    assert err.value.code == 403

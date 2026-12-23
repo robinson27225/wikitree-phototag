@@ -40,3 +40,15 @@ def test_filename_hints(roster):
     assert roster.from_filename("Johann 001.jpg") == set()                        # degree 5: too distant to guess
     # the closest relative with that first name wins; equally close ties are skipped unless Sr/Jr decides
     assert roster.from_filename("CarlSr 002.jpg") == {"Robinson-2"}
+
+
+def test_family_file_names_private_relatives_and_keeps_them_living(tmp_path, roster):
+    from phototag.cc7 import Roster
+    src = tmp_path / "cc7.csv"          # written by the roster fixture
+    (tmp_path / "family.csv").write_text(
+        "WikiTree ID,Given Name(s),Last name at birth,Current last name,Nickname,Living\n"
+        "Smith-9,Margaret Ann,Smith,Smith,Peggy,yes\n")
+    r = Roster.from_csv(src)
+    assert [p.id for p in r.search("peggy")] == ["Smith-9"]
+    assert r.from_folder_name("6 Margaret Ann Smith").id == "Smith-9"
+    assert not r.is_deceased("Smith-9")
